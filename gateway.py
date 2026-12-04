@@ -1,13 +1,13 @@
-"""Exact-route, text-only, two-generation gateway. No content/credential logging."""
+"""Exact-route, text-only, bounded-generation gateway. No content/credential logging."""
 import hashlib,hmac,http.client,json,os,socket,threading,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-MODEL='qwen3.8-opencode'
-MAX_BODY=4*1024*1024
+MODEL='qwen4-35b-a3b'
+MAX_BODY=16*1024*1024
 MAX_OUTPUT=32768
 KEY_HASH=os.environ['QWEN_KEY_SHA256']
 BACKEND=os.environ.get('QWEN_BACKEND','model:8000')
 assert len(KEY_HASH)==64 and all(c in '0123456789abcdef' for c in KEY_HASH)
-active=threading.BoundedSemaphore(2)
+active=threading.BoundedSemaphore(8)
 
 def unique(pairs):
  d={}
@@ -25,7 +25,7 @@ def validate(b):
  msgs=b.get('messages')
  if not isinstance(msgs,list) or not 1<=len(msgs)<=512:raise ValueError('messages required')
  for m in msgs:
-  if not isinstance(m,dict) or set(m)-{'role','content','name','tool_calls','tool_call_id'}:raise ValueError('invalid message')
+  if not isinstance(m,dict) or set(m)-{'role','content','name','tool_calls','tool_call_id','reasoning_content','reasoning'}:raise ValueError('invalid message')
   if m.get('role') not in {'system','user','assistant','tool','developer'}:raise ValueError('invalid role')
   c=m.get('content')
   if c is not None and not isinstance(c,str):
@@ -38,15 +38,22 @@ def validate(b):
  if not isinstance(tools,list) or len(tools)>64:raise ValueError('too many tools')
  for t in tools:
   if not isinstance(t,dict) or set(t)-{'type','function'} or t.get('type')!='function' or not isinstance(t.get('function'),dict):raise ValueError('function tools only')
- if b.get('reasoning_effort') not in (None,'none','low'):raise ValueError('unsupported reasoning effort under thinking-off profile')
- if b.get('chat_template_kwargs',{'enable_thinking':False})!={'enable_thinking':False}:raise ValueError('thinking must remain off')
+ effort=b.get('reasoning_effort','none')
+ if effort not in ('none','low','high','xhigh'):raise ValueError('unsupported reasoning effort')
+ # Runtime's top-level effort is authoritative; reject conflicting template overrides.
+ kw=b.get('chat_template_kwargs',{})
+ if not isinstance(kw,dict) or set(kw)-{'preserve_thinking'} or kw.get('preserve_thinking',True) is not True:raise ValueError('template override not allowed')
+ b['reasoning_effort']=effort
+ for m in msgs:
+  for k in ('reasoning_content','reasoning'):
+   if k in m and (m['role']!='assistant' or m[k] is not None and not isinstance(m[k],str)):raise ValueError('invalid reasoning field')
  if 'max_tokens' in b and 'max_completion_tokens' in b:raise ValueError('conflicting output limits')
  n=b.pop('max_completion_tokens',b.get('max_tokens',MAX_OUTPUT))
  if type(n) is not int or not 1<=n<=MAX_OUTPUT:raise ValueError('output limit')
  for k in ['temperature','top_p','presence_penalty','frequency_penalty','repetition_penalty']:
   if k in b and (type(b[k]) not in (int,float) or not __import__('math').isfinite(b[k])):raise ValueError('finite sampling required')
- b['max_tokens']=n;b['chat_template_kwargs']={'enable_thinking':False}
- b.setdefault('temperature',0.8);b.setdefault('top_p',1.0);b.setdefault('top_k',20)
+ b['max_tokens']=n;b['chat_template_kwargs']={'preserve_thinking':True}
+ b.setdefault('temperature',0.7 if effort=='none' else 1.0);b.setdefault('top_p',0.8 if effort=='none' else 0.95);b.setdefault('top_k',20)
  return b
 
 class Handler(BaseHTTPRequestHandler):
@@ -93,8 +100,8 @@ class Handler(BaseHTTPRequestHandler):
    if len(raw)!=n:raise ValueError('short body')
    b=validate(json.loads(raw,object_pairs_hook=unique,parse_constant=lambda x:(_ for _ in ()).throw(ValueError('nonfinite'))))
   except (ValueError,UnicodeError,socket.timeout):self.reply(400,{'error':'invalid or prohibited request'});return
-  if not active.acquire(blocking=False):self.reply(429,{'error':'two generations already active'});return
-  c=http.client.HTTPConnection(BACKEND,timeout=900);begun=False
+  if not active.acquire(blocking=False):self.reply(429,{'error':'eight generations already active'});return
+  c=http.client.HTTPConnection(BACKEND,timeout=1800);begun=False
   try:
    c.request('POST','/v1/chat/completions',json.dumps(b,separators=(',',':')),{'Content-Type':'application/json','Connection':'close'})
    r=c.getresponse();self.send_response(r.status);begun=True
