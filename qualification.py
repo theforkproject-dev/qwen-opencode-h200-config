@@ -1,9 +1,9 @@
 """Internal, content-free runtime evidence. No arbitrary reads or administration."""
 import hashlib,http.client,importlib.metadata,json,os,pathlib,re,subprocess,time
 from http.server import BaseHTTPRequestHandler,HTTPServer
-M=pathlib.Path('/tinfoil/models/qwen4')
-SAFE_FILES=['config.json','generation_config.json','tokenizer_config.json','tokenization_qwen4.py','encoding_qwen4.py','processing_qwen4.py','model.safetensors.index.json','tiktoken.model']
-PINNED={'model':'Qwen/Qwen4-35B-A3B','revision':'849378c8db0d4537b7c6731738147378729d8920','weights':'BF16','kv_cache':'NVFP4','indexer_cache':'FP8','active_model_path':str(M),'adapter_loaded':False}
+M=pathlib.Path('/tinfoil/models/glimmer')
+SAFE_FILES=['config.json','generation_config.json','tokenizer_config.json','tokenizer.json','processor_config.json','chat_template.jinja','model.safetensors.index.json','tiktoken.model']
+PINNED={'model':'meta-models/Muse-Glimmer-1.5-30B','revision':'4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa','weights':'BF16','kv_cache':'BF16','active_model_path':str(M),'adapter_loaded':False}
 RECEIPT={'identity':PINNED,'files':{},'packages':{},'started_at':time.time()}
 for f in SAFE_FILES:
  p=M/f

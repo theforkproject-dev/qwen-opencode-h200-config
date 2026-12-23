@@ -1,13 +1,13 @@
 """Exact-route, text-only, bounded-generation gateway. No content/credential logging."""
 import hashlib,hmac,http.client,json,os,socket,threading,time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-MODEL='qwen4-35b-a3b'
+MODEL='glimmer-15-30b'
 MAX_BODY=16*1024*1024
 MAX_OUTPUT=32768
 KEY_HASH=os.environ['QWEN_KEY_SHA256']
 BACKEND=os.environ.get('QWEN_BACKEND','model:8000')
 assert len(KEY_HASH)==64 and all(c in '0123456789abcdef' for c in KEY_HASH)
-active=threading.BoundedSemaphore(8)
+active=threading.BoundedSemaphore(2)
 
 def unique(pairs):
  d={}
@@ -38,11 +38,11 @@ def validate(b):
  if not isinstance(tools,list) or len(tools)>64:raise ValueError('too many tools')
  for t in tools:
   if not isinstance(t,dict) or set(t)-{'type','function'} or t.get('type')!='function' or not isinstance(t.get('function'),dict):raise ValueError('function tools only')
- effort=b.get('reasoning_effort','none')
- if effort not in ('none','low','high','xhigh'):raise ValueError('unsupported reasoning effort')
+ effort=b.get('reasoning_effort','high')
+ if effort not in ('low','medium','high','xhigh'):raise ValueError('unsupported reasoning effort')
  # Runtime's top-level effort is authoritative; reject conflicting template overrides.
  kw=b.get('chat_template_kwargs',{})
- if not isinstance(kw,dict) or set(kw)-{'preserve_thinking'} or kw.get('preserve_thinking',True) is not True:raise ValueError('template override not allowed')
+ if not isinstance(kw,dict) or kw:raise ValueError('template override not allowed')
  b['reasoning_effort']=effort
  for m in msgs:
   for k in ('reasoning_content','reasoning'):
@@ -52,13 +52,13 @@ def validate(b):
  if type(n) is not int or not 1<=n<=MAX_OUTPUT:raise ValueError('output limit')
  for k in ['temperature','top_p','presence_penalty','frequency_penalty','repetition_penalty']:
   if k in b and (type(b[k]) not in (int,float) or not __import__('math').isfinite(b[k])):raise ValueError('finite sampling required')
- b['max_tokens']=n;b['chat_template_kwargs']={'preserve_thinking':True}
- b.setdefault('temperature',0.7 if effort=='none' else 1.0);b.setdefault('top_p',0.8 if effort=='none' else 0.95);b.setdefault('top_k',20)
+ b['max_tokens']=n;b.pop('chat_template_kwargs',None)
+ b.setdefault('temperature',1.0);b.setdefault('top_p',0.95);b.setdefault('top_k',64)
  return b
 
 class Handler(BaseHTTPRequestHandler):
  protocol_version='HTTP/1.0'
- server_version='QwenGateway/1'
+ server_version='GlimmerGateway/1'
  def log_message(self,*a):pass
  def setup(self):
   super().setup();self.connection.settimeout(30)
@@ -100,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
    if len(raw)!=n:raise ValueError('short body')
    b=validate(json.loads(raw,object_pairs_hook=unique,parse_constant=lambda x:(_ for _ in ()).throw(ValueError('nonfinite'))))
   except (ValueError,UnicodeError,socket.timeout):self.reply(400,{'error':'invalid or prohibited request'});return
-  if not active.acquire(blocking=False):self.reply(429,{'error':'eight generations already active'});return
+  if not active.acquire(blocking=False):self.reply(429,{'error':'two generations already active'});return
   c=http.client.HTTPConnection(BACKEND,timeout=1800);begun=False
   try:
    c.request('POST','/v1/chat/completions',json.dumps(b,separators=(',',':')),{'Content-Type':'application/json','Connection':'close'})
